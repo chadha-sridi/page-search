@@ -1,0 +1,63 @@
+# Embedding benchmark for the new site search. Runs on a push to the
+# bench-embeddings branch only; meant for a fork, not qdrant/page-search.
+#
+# - timing: times Stella and the opensearch sparse model on a sample of each
+#   chunking strategy, with FastEmbed 0.9.1 and 0.10.0. No secrets.
+# - index: embeds the whole site for each strategy and uploads it to the test
+#   cluster (TEST_QDRANT_HOST, TEST_QDRANT_API_KEY) as a new collection.
+
+name: Benchmark embeddings
+
+on:
+  push:
+    branches: [bench-embeddings]
+
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        fastembed: ["0.9.1", "0.10.0"]
+    steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+    - name: describe the machine
+      run: nproc; lscpu | grep "Model name"; free -h
+    - name: crawl the site
+      run: |
+        docker build -t page-search-indexer .
+        docker run --rm -i -v $(pwd)/data:/code/data page-search-indexer python -m indexer.crawl
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.11"
+    - name: install FastEmbed ${{ matrix.fastembed }}
+      run: pip install "fastembed==${{ matrix.fastembed }}" "blingfire==0.1.8" python-dotenv
+    - name: time the models
+      run: python -m indexer.bench_embed --sample 600
+
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        strategy: ["sentences", "chunks-240", "chunks-450"]
+    steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+    - name: describe the machine
+      run: nproc; lscpu | grep "Model name"; free -h
+    - name: crawl the site
+      run: |
+        docker build -t page-search-indexer .
+        docker run --rm -i -v $(pwd)/data:/code/data page-search-indexer python -m indexer.crawl
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.11"
+    - name: install FastEmbed 0.10.0
+      run: pip install "fastembed==0.10.0" "qdrant-client==1.21.0" "blingfire==0.1.8" python-dotenv
+    - name: embed and upload ${{ matrix.strategy }}
+      env:
+        TEST_QDRANT_HOST: ${{ secrets.TEST_QDRANT_HOST }}
+        TEST_QDRANT_API_KEY: ${{ secrets.TEST_QDRANT_API_KEY }}
+      run: python -m indexer.bench_index --strategy ${{ matrix.strategy }}
