@@ -10,9 +10,10 @@ Stella) and the sparse IDF model, and keeps the vectors and the time each
 took. `run` sends them to Qdrant with `searchers_qdrant.search_points`, one
 query at a time, and writes run.py's files (`<name>.jsonl`, `<name>.summary.json`).
 
-A config is `fusion:k:limit[:weights[:boost_scale]]`, e.g. `rrf:60:200`,
+A config is `fusion:k:limit[:weights[:boost_scale[:type_boost]]]`, e.g. `rrf:60:200`,
 `dbsf::100`, `dense::100` (dense only, Step 1's dense runs), `sparse::100` (sparse only, Step 1's sparse runs), `rrf:10:100:2,1`, `rrf:60:100::0.0333` (section and partition
-boosts multiplied by 0.0333; the run name gets `-b0.0333`). `ms` in the results is the query's encoding time (dense and
+boosts multiplied by 0.0333; the run name gets `-b0.0333`), `dense::100:::docs=0.05/guide=0.05` (page-type
+boosts, `searchers_qdrant.type_boosts`; the run name gets `-tdocs0.05-guide0.05`). `ms` in the results is the query's encoding time (dense and
 sparse) plus the cluster round trip, so it matches run.py's end-to-end time.
 
 `--pure` searches the whole site with no section filter and no section or
@@ -77,7 +78,12 @@ def parse_config(spec: str) -> dict:
     fusion, k, limit = parts[:3]
     weights = parts[3] if len(parts) > 3 else ""
     scale = float(parts[4]) if len(parts) > 4 and parts[4] else 1.0
-    return {"fusion": fusion, "k": k, "limit": int(limit), "weights": weights, "boost_scale": scale}
+    cfg = {"fusion": fusion, "k": k, "limit": int(limit), "weights": weights, "boost_scale": scale}
+    if len(parts) > 5 and parts[5]:
+        from searchers_qdrant import parse_type_boost
+
+        cfg["type_boost"] = parse_type_boost(parts[5])
+    return cfg
 
 
 def config_name(prefix: str, short: str, model: str, cfg: dict) -> str:
@@ -85,6 +91,8 @@ def config_name(prefix: str, short: str, model: str, cfg: dict) -> str:
     if cfg["weights"]:
         fusion += "w" + cfg["weights"].replace(",", "").replace(".0", "")
     suffix = f"-b{cfg['boost_scale']:g}" if cfg["boost_scale"] != 1.0 else ""
+    if cfg.get("type_boost"):
+        suffix += "-t" + "-".join(f"{t}{w:g}" for t, w in cfg["type_boost"].items())
     return f"{prefix}-{short}-{model}-{fusion}-{cfg['limit']}{suffix}"
 
 
@@ -185,6 +193,7 @@ def run(args: argparse.Namespace) -> None:
                             fused,
                             cfg["boost_scale"],
                             args.tie_safe,
+                            cfg.get("type_boost"),
                         )
                     )
                 except Exception as e:  # noqa: BLE001 - retried, then counted as an error
@@ -243,7 +252,9 @@ def main() -> None:
     grid.add_argument("--cache", required=True)
     grid.add_argument("--collection", required=True, help="sent, c240, c450, or a collection name")
     grid.add_argument("--model", required=True, choices=("zero", "nano", "stella"))
-    grid.add_argument("--config", action="append", required=True, help="fusion:k:limit[:weights]")
+    grid.add_argument(
+        "--config", action="append", required=True, help="fusion:k:limit[:weights[:boost_scale[:type_boost]]]"
+    )
     grid.add_argument("--prefix", required=True, help="run name prefix, e.g. sweep240 or pure-c240")
     grid.add_argument("--out", required=True, help="output folder, e.g. results/sweep240")
     grid.add_argument("--timeout", type=int, default=30, help="client timeout per request, seconds")

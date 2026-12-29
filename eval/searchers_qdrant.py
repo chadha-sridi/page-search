@@ -27,6 +27,9 @@ range, and the weight of the boosts, stay those of plain DBSF.
 - `boost`: `prod` re-ranks with the section and partition boosts of
   `/api/search`, `none` keeps only its documentation filter, `pure` searches
   the whole site with neither the filter nor the boosts
+- `type_boost`: page-type boosts added to the score, like `docs=0.05/guide=0.05/tutorial=-0.02`
+  (default: none). The types are `PAGE_TYPES` (`page_type` gives a path's type); a page gets
+  the weight of its type, added the same way as the section boosts.
 
 Section handling follows `service/src/search.rs`: on docs pages (`section`
 is exactly `documentation`) results are filtered to the docs; elsewhere
@@ -64,6 +67,77 @@ SPARSE = ("opensearch-project/opensearch-neural-sparse-encoding-doc-v3-gte", "8e
 SPARSE_REPO = "Qdrant/opensearch-neural-sparse-encoding-doc-v3-gte"
 # Stella's s2p_query prompt; FastEmbed doesn't add it.
 STELLA_PROMPT = "Instruct: Given a web search query, retrieve relevant passages that answer the query.\nQuery: "
+
+# Page types, by the `sections` payload (the URL path hierarchy). Proposed, not yet confirmed:
+# `docs` is any other page under /documentation/, `other` any page outside these groups.
+PAGE_TYPES = {
+    "guide": [
+        "documentation/search-tuning",
+        "documentation/search-design",
+        "documentation/search-precision",
+        "documentation/search-evaluation",
+        "documentation/migration-guidance",
+        "documentation/capacity-planning",
+        "documentation/production-checklist",
+    ],
+    "tutorial": [
+        "documentation/tutorials-and-examples",
+        "documentation/tutorials-basics",
+        "documentation/tutorials-build-essentials",
+        "documentation/tutorials-develop",
+        "documentation/tutorials-ecosystem",
+        "documentation/tutorials-lp-overview",
+        "documentation/tutorials-operations",
+        "documentation/tutorials-search-engineering",
+        "documentation/examples",
+        "learn",
+    ],
+    "integration": ["documentation/frameworks", "documentation/platforms", "documentation/embeddings"],
+    "course": ["course"],
+    "article": ["articles"],
+    "blog": ["blog"],
+}
+TYPE_NAMES = ("docs", *PAGE_TYPES, "other")
+
+
+def page_type(path: str) -> str:
+    """The page type of a site path such as `/documentation/search-tuning/x/`."""
+    parts = path.strip("/").split("/")
+    sections = {parts[0], "/".join(parts[:2])}
+    for name, members in PAGE_TYPES.items():
+        if sections & set(members):
+            return name
+    return "docs" if parts[0] == "documentation" else "other"
+
+
+def parse_type_boost(spec: str) -> dict[str, float]:
+    """`docs=0.05/guide=0.05/tutorial=-0.02` as a dict. `other` can't be boosted: it has no section to match."""
+    weights = {}
+    for item in filter(None, (s.strip() for s in spec.split("/"))):
+        name, _, value = item.partition("=")
+        if name not in TYPE_NAMES or name == "other":
+            raise SystemExit(f"bad page type in type_boost: {name}")
+        weights[name] = float(value)
+    return weights
+
+
+def type_boosts(weights: dict[str, float]) -> list[tuple[models.FieldCondition, float]]:
+    """Boosts that add `weights[t]` to every page of type t, as (condition, weight) pairs on `sections`.
+
+    Every docs page matches `documentation`, so a type inside the docs gets its weight minus the docs weight.
+    """
+    docs = weights.get("docs", 0.0)
+    boosts = [(any_of("sections", ["documentation"]), docs)] if docs else []
+    for name, members in PAGE_TYPES.items():
+        inside = [m for m in members if m.startswith("documentation/")]
+        outside = [m for m in members if not m.startswith("documentation/")]
+        weight = weights.get(name, 0.0)
+        if inside and weight - docs:
+            boosts.append((any_of("sections", inside), weight - docs))
+        if outside and weight:
+            boosts.append((any_of("sections", outside), weight))
+    return boosts
+
 
 SECTION_BOOST = 0.2
 PARTITION_BOOST = 0.1
@@ -184,8 +258,11 @@ def search_points(
     fusion=None,
     boost_scale: float = 1.0,
     tie_safe: bool = False,
+    type_weights: dict[str, float] | None = None,
 ) -> list[str]:
     """Pages for one query, from its encoded vectors. `boost_scale` multiplies the section and partition boosts.
+
+    `type_weights`: page-type boosts (`type_boosts`), added after the section and partition boosts, unscaled.
 
     `tie_safe`: in hybrid mode, keep every fused candidate (up to 2 × `n`, the union of the two prefetches)
     instead of cutting the fused list at `n`, and order points by score, then point id, so equal fused
@@ -193,6 +270,8 @@ def search_points(
     """
     conditions, boosts = scope(query, boost)
     boosts = [(c, b * boost_scale) for c, b in boosts]
+    if type_weights:
+        boosts += type_boosts(type_weights)
     flt = models.Filter(must=conditions) if conditions else None
     if isinstance(fusion, ClientDbsf) and mode == "hybrid" and sparse is not None:
         return client_dbsf(client, collection, dense, sparse, flt, boosts, n, fusion.weights, tie_safe)
@@ -298,6 +377,7 @@ def make(
     k: str = "",
     weights: str = "",
     timeout: str = "60",
+    type_boost: str = "",
 ) -> "callable":
     if mode not in ("dense", "sparse", "hybrid") or model not in MODELS or boost not in ("prod", "none", "pure"):
         raise SystemExit(f"bad options: model={model} mode={mode} boost={boost}")
@@ -306,11 +386,14 @@ def make(
     client.get_collection(collection)  # fails early on a wrong name
     encoder = Encoder(model, mode)
     n = int(limit)
+    type_weights = parse_type_boost(type_boost) or None
 
     def search(query: dict) -> Hits:
         text = query["query"]
         dense = encoder.encode_dense(text) if encoder.dense else None
         sparse = encoder.encode_sparse(text) if encoder.sparse else None
-        return Hits(search_points(client, collection, query, dense, sparse, mode, n, boost, fused))
+        return Hits(
+            search_points(client, collection, query, dense, sparse, mode, n, boost, fused, type_weights=type_weights)
+        )
 
     return search

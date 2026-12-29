@@ -225,3 +225,41 @@ def test_pure_search_sends_no_filter_and_no_formula():
     # Production on a docs page: the docs filter inside a prefetch, and a boost formula on top.
     prod = client.calls[-1]
     assert prod["prefetch"].filter is not None and prod["query"].formula is not None
+
+
+def test_page_types_and_type_boosts_add_each_type_its_weight():
+    searchers_qdrant = pytest.importorskip("searchers_qdrant")
+    types = {
+        "/documentation/concepts/x/": "docs",
+        "/documentation/search-tuning/hybrid-search/": "guide",
+        "/documentation/tutorials-basics/x/": "tutorial",
+        "/learn/": "tutorial",
+        "/documentation/frameworks/x/": "integration",
+        "/course/a/b/": "course",
+        "/blog/x/": "blog",
+        "/pricing/": "other",
+    }
+    assert {p: searchers_qdrant.page_type(p) for p in types} == types
+    weights = searchers_qdrant.parse_type_boost("docs=0.05/guide=0.05/tutorial=-0.02/blog=-0.01")
+    boosts = searchers_qdrant.type_boosts(weights)
+
+    def added(path: str) -> float:
+        parts = path.strip("/").split("/")
+        payload = {"sections": ["/".join(parts[: i + 1]) for i in range(len(parts))]}
+        return sum(b for c, b in boosts if searchers_qdrant.matches(c, payload))
+
+    expected = {"docs": 0.05, "guide": 0.05, "tutorial": -0.02, "integration": 0.0, "blog": -0.01, "other": 0.0}
+    for path, kind in types.items():
+        assert added(path) == pytest.approx(expected.get(kind, 0.0)), path
+    with pytest.raises(SystemExit):
+        searchers_qdrant.parse_type_boost("other=0.1")
+
+
+def test_grid_configs_without_a_type_boost_keep_their_names():
+    grid = pytest.importorskip("grid")
+    plain = grid.parse_config("dense::100")
+    assert "type_boost" not in plain
+    assert grid.config_name("x", "sent", "stella", plain) == "x-sent-stella-dense-100"
+    pytest.importorskip("searchers_qdrant")
+    boosted = grid.parse_config("dense::100:::docs=0.05/tutorial=-0.02")
+    assert grid.config_name("x", "sent", "stella", boosted) == "x-sent-stella-dense-100-tdocs0.05-tutorial-0.02"
