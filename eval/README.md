@@ -138,3 +138,41 @@ Results count each page once: several hits on one page take one place.
 interval over the same queries; a `*` marks a difference whose interval
 excludes 0. Paired intervals are much narrower than the interval of one system's MRR
 (about ±0.02 against ±0.04 on 400 queries), so always compare runs on the same queries.
+
+## Experiments: Constella and sparse on Qdrant
+
+These scripts test the new search (Stella documents, Zero, Nano or Stella
+queries, opensearch doc-v3-gte sparse) directly against Qdrant. The indexes
+(`bench_stella_sentences`, `bench_stella_chunks_240`, `bench_stella_chunks_450`)
+are built by the `bench-embeddings` branch. They refuse any cluster but the
+test cluster. The searches and scoring are code; which configs each experiment
+ran, and the judging between them, were done by hand, so no single command
+replays an experiment.
+
+| Script | What it does |
+|---|---|
+| `searchers_qdrant.py` | Dense, sparse and hybrid search on Qdrant: RRF (any k, weights), DBSF (weighted client-side), production's docs filter and section and partition boosts (scaled to the fusion's score range), or `pure`: the whole site, no filter, no boosts |
+| `grid.py` | Encodes every query once per model, then runs any list of configs (`fusion:k:limit[:weights[:boost_scale]]`) on one collection, dev or test half |
+
+Hybrid tuning **before** Qdrant's
+[How to Tune Hybrid Search](https://qdrant.tech/documentation/search-tuning/how-to-tune-hybrid-search/)
+guide (waves 1 to 6: RRF k = 10 and 60, DBSF, 50 to 200 candidates, chosen on
+MRR@5 over the top 5, score ties not handled). Kept as a record:
+
+| Script | Wave |
+|---|---|
+| `wave_report.py` | 1: fusion grid on three indexes and three query models |
+| `wave3_report.py` | 3: typing prefixes |
+| `wave5_report.py` | 5: two-stage pipelines (fast model while typing, Stella after), dev half |
+| `wave6_report.py` | 6: the chosen pipelines on the test half, once |
+
+Hybrid tuning **following** the guide, on 240-token chunks only (dense and
+sparse alone, RRF k = 1, 2, 5, 20 and 61, weights at the best k, DBSF; 200
+candidates per side, ties broken by point id; nDCG@10 reported):
+
+| Script | Step |
+|---|---|
+| `sweep240.py` | Shared scoring: MRR@5, nDCG@5 and @10, unjudged@10, paired intervals that resample whole queries for typing |
+| `sweep240_report.py` | Sweeps A (Nano + sparse, typing), B (Stella + sparse, typing) and C (Stella + sparse, full queries), dev half |
+| `sweep240_pool.py` | Collects the sweeps' unjudged top-10 pages for the judges |
+| `sweep240_pipelines.py` | Two-stage pipelines from the sweep winners, dev half, then the test half once |
