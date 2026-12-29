@@ -19,23 +19,23 @@ import shutil
 from collections import defaultdict
 from pathlib import Path
 
-from labels import Labels, by_query, lookup, read_jsonl, write_jsonl
+from labels import Labels, base_set, by_query, lookup, read_jsonl, write_jsonl
 from metrics import TOP_K, page_key
 
-Pooled = dict[tuple[str, str], dict[str, list[str]]]
+Pooled = dict[tuple[str, str, str], dict[str, list[str]]]
 
 
 def unjudged_pages(runs: list[str], labels: Labels, depth: int, partials: bool = False) -> Pooled:
-    """For each labeled query and section, the unjudged pages in the top `depth` of any run, and the runs that returned them."""
+    """For each labeled set, query and section, the unjudged pages in the top `depth` of any run, and the runs that returned them."""
     pooled: Pooled = defaultdict(dict)
     for run in runs:
         for result in read_jsonl(run):
             text = result.get("full") or result["query"]
-            label = lookup(labels, text, result.get("section") or "")
+            label = lookup(labels, result["set"], text, result.get("section") or "")
             if label is None or "error" in result or (":" in result["set"] and not partials):
                 continue
             seen = {page_key(p) for p in label.get("relevant", []) + label.get("judged", [])}
-            key = (label["query"], label.get("section", ""))
+            key = (base_set(result["set"]), label["query"], label.get("section", ""))
             for page in result["pages"][:depth]:
                 if page not in seen:
                     found = pooled[key]
@@ -56,7 +56,8 @@ def collect(args: argparse.Namespace) -> None:
         label = labels[key]
         records.append(
             {
-                "query": key[0],
+                "set": key[0],
+                "query": key[1],
                 "section": label.get("section", ""),
                 "partition": label.get("partition", ""),
                 "relevant": label.get("relevant", []),

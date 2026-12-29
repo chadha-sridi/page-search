@@ -110,7 +110,7 @@ def main() -> None:
     args = parser.parse_args()
     rows = json.loads(Path(args.export).read_text())
     # A typed query is matched to its label by text; the section of each keystroke row is kept.
-    labels = {normalize(q): r for (q, _), r in by_query(args.labels).items()}
+    labels = {normalize(q): r for (_, q, _), r in by_query(args.labels).items()}
     seqs = sequences(rows)
     records = typing_records(seqs, labels)
     write_jsonl(args.out, records)
